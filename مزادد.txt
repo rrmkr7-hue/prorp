@@ -1,0 +1,248 @@
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    Application, CommandHandler, CallbackQueryHandler,
+    MessageHandler, filters, ContextTypes
+)
+
+# === الإعدادات ===
+TOKEN = "8270815285:AAEMhnqizfAJv43maXippoXHsUiOZoBQ4V0"   # 🔑 التوكن الجديد
+ADMIN_GROUP_ID = 6890071213                                # 🛠️ جروب الإدارة
+AUCTION_CHANNEL = "@FVPPV"                                 # قناة النشر
+CHANNEL_ID = "@FVPPV"                                      # قناة الاشتراك الإجباري
+
+pending_requests = {}
+
+# === دالة التحقق الإجباري ===
+async def check_subscription(user_id: int, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        member = await context.bot.get_chat_member(CHANNEL_ID, user_id)
+        if member.status in ["member", "administrator", "creator"]:
+            return True
+        return False
+    except Exception as e:
+        print(f"⚠️ خطأ في التحقق من الاشتراك: {e}")
+        return False
+
+# === /start ===
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.message.chat.type != "private":
+        return
+
+    user_id = update.effective_user.id
+    subscribed = await check_subscription(user_id, context)
+
+    if not subscribed:
+        keyboard = [[InlineKeyboardButton("📢 اشترك في القناة", url="https://t.me/FVPPV")]]
+        await update.message.reply_text(
+            "<b>⚠️ عذراً، يجب عليك الاشتراك في القناة أولاً لاستخدام البوت.</b>",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML"
+        )
+        return
+
+    user_name = update.effective_user.first_name
+    keyboard = [
+        [
+            InlineKeyboardButton("نشر هدية", callback_data="gift"),
+            InlineKeyboardButton("نشر معرف", callback_data="username")
+        ],
+        [InlineKeyboardButton("قناة المزاد", url="https://t.me/FVPPV")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(
+        f"<b>مرحباً {user_name} 👋\nاختر نوع المزاد الذي ترغب في نشره:</b>",
+        reply_markup=reply_markup,
+        parse_mode="HTML"
+    )
+
+# === التعامل مع الأزرار ===
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == "gift":
+        context.user_data['type'] = 'gift'
+        await query.edit_message_text(
+            "أرسل الآن رابط الهدية مع التأكد من تطبيق الشروط:\n\nمثال:\nt.me/nft/p-95616",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("رجوع", callback_data="back")]]),
+            parse_mode="HTML"
+        )
+
+    elif query.data == "username":
+        keyboard = [
+            [
+                InlineKeyboardButton("NFT", callback_data="username_nft"),
+                InlineKeyboardButton("عادي", callback_data="username_normal")
+            ],
+            [InlineKeyboardButton("رجوع", callback_data="back")]
+        ]
+        await query.edit_message_text(
+            "<b>📜 نشر معرف جديد 📜\n\n• اختر نوع النشر للمعرف:</b>",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML"
+        )
+
+    elif query.data in ["username_nft", "username_normal"]:
+        context.user_data['type'] = 'username'
+        context.user_data['username_publish_type'] = "nft" if query.data == "username_nft" else "normal"
+        await query.edit_message_text(
+            "<b>📜 نشر معرف جديد 📜\n\n• أرسل المعرف الذي تود نشره.\n• يجب أن يبدأ بـ @ مثال: @FVPPV</b>",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("رجوع", callback_data="back")]]),
+            parse_mode="HTML"
+        )
+
+    elif query.data == "back":
+        user = query.from_user
+        keyboard = [
+            [
+                InlineKeyboardButton("نشر هدية", callback_data="gift"),
+                InlineKeyboardButton("نشر معرف", callback_data="username")
+            ],
+            [InlineKeyboardButton("قناة المزاد", url="https://t.me/FVPPV")]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(
+            f"<b>مرحباً {user.first_name} 👋\nاختر نوع المزاد الذي ترغب في نشره:</b>",
+            reply_markup=reply_markup,
+            parse_mode="HTML"
+        )
+
+# === استقبال الرسائل من المستخدم ===
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.message.chat.type != "private":
+        return
+
+    req_type = context.user_data.get('type')
+    user = update.effective_user
+    text = update.message.text.strip()
+
+    if req_type == "gift":
+        if not (text.startswith("t.me/nft/") or text.startswith("http://t.me/nft/") or text.startswith("https://t.me/nft/")):
+            await update.message.reply_text(
+                "<b>⚠️ رابط الهدية غير صحيح.\nتأكد أن يبدأ بـ t.me/nft/</b>", parse_mode="HTML"
+            )
+            return
+
+        request_id = str(update.message.message_id)
+        pending_requests[request_id] = {"user_id": user.id, "content": text, "type": "gift"}
+
+        keyboard = [[
+            InlineKeyboardButton("موافقة", callback_data=f"approve_{request_id}"),
+            InlineKeyboardButton("رفض", callback_data=f"reject_{request_id}")
+        ]]
+        await context.bot.send_message(
+            chat_id=ADMIN_GROUP_ID,
+            text=f"<b>📥 طلب جديد لنشر هدية من: {user.mention_html()}\n\n🔗 الرابط:\n{text}</b>",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML"
+        )
+        await update.message.reply_text("<b>✅ تم إرسال طلبك للإدارة للمراجعة.</b>", parse_mode="HTML")
+
+    elif req_type == "username":
+        if not text.startswith("@"):
+            await update.message.reply_text(
+                "<b>⚠️ المعرف غير صحيح.\n\n📜 نشر معرف جديد 📜\n• يجب أن يبدأ بـ @ مثال: @FVPPV</b>",
+                parse_mode="HTML"
+            )
+            return
+
+        publish_type = context.user_data.get('username_publish_type', 'normal')
+        request_id = str(update.message.message_id)
+        pending_requests[request_id] = {"user_id": user.id, "content": text, "type": "username", "publish_type": publish_type}
+
+        keyboard = [[
+            InlineKeyboardButton("موافقة", callback_data=f"approve_{request_id}"),
+            InlineKeyboardButton("رفض", callback_data=f"reject_{request_id}")
+        ]]
+        await context.bot.send_message(
+            chat_id=ADMIN_GROUP_ID,
+            text=f"<b>📥 طلب نشر معرف من: {user.mention_html()}\n\n🔗 المعرف: {text}\n📌 النوع: {'NFT' if publish_type == 'nft' else 'عادي'}</b>",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="HTML"
+        )
+        await update.message.reply_text("<b>✅ تم إرسال طلبك للإدارة للمراجعة.</b>", parse_mode="HTML")
+
+# === مراجعة الإدارة (موافقة / رفض) ===
+async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    print(f"📌 Admin clicked: {data}")
+
+    if data.startswith(("approve_", "reject_")):
+        request_id = data.split("_", 1)[1]
+        request = pending_requests.get(request_id)
+
+        if not request:
+            await query.edit_message_text("⚠️ الطلب غير موجود أو تم التعامل معه بالفعل.")
+            print("❌ الطلب غير موجود")
+            return
+
+        user_id = request["user_id"]
+
+        if data.startswith("approve_"):
+            print("✅ تمت الموافقة، جاري النشر...")
+
+            try:
+                if request["type"] == "gift":
+                    gift_link = request["content"]
+                    msg = f"""<b>🎁 Upgraded Gift Soom •</b> <a href="{gift_link}">(Details)</a>
+
+<b>🚫 يمنع الكلام داخل المناقشة - ممنوع دفع سعر وعدم الشراء، المخالف يُحظر.</b>
+
+<b>Auction channel - {AUCTION_CHANNEL}</b>"""
+                    sent_message = await context.bot.send_message(
+                        chat_id=AUCTION_CHANNEL, text=msg, parse_mode="HTML", disable_web_page_preview=True
+                    )
+                    message_link = f"https://t.me/{AUCTION_CHANNEL.strip('@')}/{sent_message.message_id}"
+                    await context.bot.send_message(
+                        chat_id=user_id, text=f"<b>✅ تمت الموافقة على طلبك ونشر الهدية.\n🔗 الرابط: {message_link}</b>", parse_mode="HTML"
+                    )
+
+                elif request["type"] == "username":
+                    content = request["content"]
+                    publish_type = request.get("publish_type", "normal")
+
+                    if publish_type == "nft":
+                        msg = f"""<b>🏷️ Username NFT Soom • {content}</b>
+
+<b>🚫 يمنع الكلام داخل المناقشة - ممنوع دفع سعر وعدم الشراء، المخالف يُحظر.</b>
+
+<b>Auction channel - {AUCTION_CHANNEL}</b>"""
+                    else:
+                        msg = f"""<b>🏷️ Username Soom • {content}</b>
+
+<b>🚫 يمنع الكلام داخل المناقشة - ممنوع دفع سعر وعدم الشراء، المخالف يُحظر.</b>
+
+<b>Auction channel - {AUCTION_CHANNEL}</b>"""
+
+                    sent_message = await context.bot.send_message(
+                        chat_id=AUCTION_CHANNEL, text=msg, parse_mode="HTML", disable_web_page_preview=True
+                    )
+                    message_link = f"https://t.me/{AUCTION_CHANNEL.strip('@')}/{sent_message.message_id}"
+                    await context.bot.send_message(
+                        chat_id=user_id, text=f"<b>✅ تمت الموافقة على طلبك ونشر المعرف.\n🔗 الرابط: {message_link}</b>", parse_mode="HTML"
+                    )
+
+                await query.edit_message_text("<b>✅ تمت الموافقة على الطلب ونشره بنجاح.</b>", parse_mode="HTML")
+                del pending_requests[request_id]
+                print("🎉 النشر تم بنجاح")
+
+            except Exception as e:
+                print(f"❌ خطأ أثناء النشر: {e}")
+                await query.edit_message_text("<b>⚠️ حصل خطأ أثناء محاولة النشر.\nتأكد أن البوت أدمن بالقناة @FVPPV.</b>", parse_mode="HTML")
+
+        elif data.startswith("reject_"):
+            await context.bot.send_message(chat_id=user_id, text="<b>❌ تم رفض طلبك.\nالرجاء مراجعة الشروط جيداً.</b>", parse_mode="HTML")
+            await query.edit_message_text("<b>❌ تم رفض الطلب.</b>", parse_mode="HTML")
+            del pending_requests[request_id]
+
+# === تشغيل البوت ===
+app = Application.builder().token(TOKEN).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CallbackQueryHandler(button_handler, pattern="^(gift|username|username_nft|username_normal|back)$"))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+app.add_handler(CallbackQueryHandler(admin_callback, pattern="^(approve_|reject_).+"))
+
+print("🚀 البوت اشتغل ...")
+app.run_polling()
